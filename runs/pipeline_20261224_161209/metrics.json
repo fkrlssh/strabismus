@@ -1,0 +1,82 @@
+{
+  "seed": 117,
+  "history": {},
+  "val_given_corners": {
+    "photos": 92,
+    "measured": 88,
+    "good": 81,
+    "status": {
+      "ok": 88,
+      "reference_unavailable": 4
+    },
+    "u_error": 0.4021056943109213,
+    "gap_error": 0.574327173742597,
+    "vertical_gap_error": 1.1277437822098244
+  },
+  "limits": {
+    "min_views": 4,
+    "min_arc_deg": 40.0,
+    "min_visible": 0.5,
+    "max_radius_ratio": 1.1,
+    "max_gap_spread_pp": 0.2085652384242307,
+    "max_vertical_spread_pp": 0.6327054362141271
+  },
+  "val": {
+    "photos": 92,
+    "measured": 88,
+    "good": 75,
+    "status": {
+      "ok": 88,
+      "reference_unavailable": 4
+    },
+    "old_u_error": 1.6066732226316949,
+    "u_error": 1.40634041936239,
+    "old_gap_error": 2.783560549997751,
+    "gap_error": 2.495818733161066,
+    "vertical_gap_error": 1.4954740831043294
+  },
+  "inner_corner": {
+    "before": 6.129520516009393,
+    "after": 1.7544110070911536,
+    "children": 11
+  },
+  "stage3": {
+    "children": 11,
+    "photos": 52,
+    "before": 0.9634480941457304,
+    "after": 0.9676445803736364,
+    "improved_children": 8
+  },
+  "clinical 눈구석 보정 전": {
+    "photos": 52,
+    "measured": 45,
+    "good": 41,
+    "status": {
+      "ok": 45,
+      "unstable": 1,
+      "reference_unavailable": 5,
+      "point_order": 1
+    },
+    "old_u_error": 1.8338956394589694,
+    "u_error": 2.0929697307108377,
+    "old_gap_error": 3.5010635315953422,
+    "gap_error": 4.1545939836839185,
+    "vertical_gap_error": 0.8208871282893027
+  },
+  "clinical 눈구석 보정 후": {
+    "photos": 52,
+    "measured": 45,
+    "good": 39,
+    "status": {
+      "ok": 45,
+      "unstable": 1,
+      "reference_unavailable": 5,
+      "point_order": 1
+    },
+    "old_u_error": 1.1328850732451805,
+    "u_error": 0.530835633126168,
+    "old_gap_error": 1.9097804210018008,
+    "gap_error": 0.8641367967201273,
+    "vertical_gap_error": 0.9019735664755348
+  }
+}
