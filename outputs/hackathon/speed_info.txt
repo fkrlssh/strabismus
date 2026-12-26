@@ -1,0 +1,3 @@
+device=NVIDIA GeForce RTX 3060
+model_load_s=4.16
+n=53

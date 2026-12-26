@@ -1,0 +1,16 @@
+# 환자 데이터(아동 의료 정보): 공개 저장소에 올리지 않는다
+dataset/
+data/*
+!data/deviation_calibration.json
+
+# 환자 얼굴이 담긴 산출물
+outputs/phantom_check/examples/
+outputs/*/labels/
+
+# 모델 가중치(약 2.4GB): README §1 주소에서 받는다
+models/
+
+# 파이썬 캐시, 데모 임시 파일
+__pycache__/
+*.pyc
+.gradio/

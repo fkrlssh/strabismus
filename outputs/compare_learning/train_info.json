@@ -1,0 +1,39 @@
+{
+  "probe_train_acc": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    0.9975490196078431
+  ],
+  "probe_C": [
+    0.01,
+    0.1,
+    0.01,
+    0.01,
+    0.01
+  ],
+  "probe_C_all": {
+    "logisticregression__C": 0.01
+  },
+  "ft_train_acc": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "fta_train_acc": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "n_aaf_add_per_fold": 220,
+  "t_ft_train_fold_s": 242.5,
+  "t_ft_infer_s": 0.0073,
+  "t_probe_infer_s": 0.0225,
+  "epochs": 15,
+  "device": "cuda"
+}

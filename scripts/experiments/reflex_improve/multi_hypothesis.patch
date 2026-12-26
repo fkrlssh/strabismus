@@ -1,0 +1,165 @@
+--- scripts/deviation.py (2026-12-25 원본)
++++ scripts/deviation.py (다중 가설 시험판, 채택 안 함)	2026-12-25 21:27:18.857473800 +0900
+@@ -102,6 +102,10 @@
+     # 자유도 ν0 는 4 로 낮게(다른 촬영·측정이라 데이터보다 크게 믿지 않음).
+     "prior_sigma_anat_h_mm": 2.0,
+     "prior_sigma_anat_h_nu": 4,
++    # 반사 정합이 '모호'(1등 상관은 충분한데 2등이 min_margin 안으로 따라붙음)할 때 후보를 버리지 않고 같은 사전확률의
++    # 가설로 둔다. 기하(S, D)가 한쪽을 가려 주면 그 후보가 쓰이고, 못 가려 주면 σ 가 커져 신뢰도가 낮아진다.
++    # 모호 사진은 보정(h0·σ)·환자 편향·알려진 정렬 진값에는 쓰지 않는다 (reg_ok=0 그대로).
++    "reflex_multi_hypothesis": True,
+     "calibrated_from": None,
+ }
+ 
+@@ -375,10 +379,15 @@
+         return dict(reg_ok=0, reg_reason="탐색 경계" if n_edge else "후보 없음", reg_n_edge=n_edge, reg_n_vbad=n_vbad)
+     tx, ty, peak = cands[0]
+     margin = peak - (cands[1][2] if len(cands) > 1 else 0.0)
+-    unstable = 0.0
+-    for Ci in maps:                                            # 척도별 지도에서 같은 자리에 봉우리가 있는가
+-        near = [math.hypot(x - tx, y - ty) for x, y, _, e in _candidates(Ci, step, K) if not e]
+-        unstable = max(unstable, min(near) if near else float("inf"))
++    per_scale = [[(x, y) for x, y, _, e in _candidates(Ci, step, K) if not e] for Ci in maps]
++
++    def _unstable(x0, y0):                                     # 척도별 지도에서 같은 자리에 봉우리가 있는가
++        u = 0.0
++        for pk in per_scale:
++            near = [math.hypot(x - x0, y - y0) for x, y in pk]
++            u = max(u, min(near) if near else float("inf"))
++        return u
++    unstable = _unstable(tx, ty)
+     out = dict(reg_tx_mm=round(tx, 3), reg_ty_mm=round(ty, 3), reg_peak=round(peak, 3), reg_margin=round(margin, 3),
+                reg_unstable_mm=round(min(unstable, 99.0), 3), reg_n_edge=n_edge, reg_n_vbad=n_vbad)
+     why = []
+@@ -389,6 +398,15 @@
+     if unstable > cfg["max_unstable_mm"]:
+         why.append("정합 불안정")
+     out.update(reg_ok=int(not why), reg_reason=";".join(why))
++    if why == ["정합 모호"]:                                   # 1등은 믿을 만한데 경쟁 후보가 있음 → 후보 목록(최대 3)
++        alts = [(tx, ty)]
++        for x, y, c in cands[1:]:
++            if c < peak - cfg["min_margin"] or len(alts) >= 3:
++                break
++            if _unstable(x, y) <= cfg["max_unstable_mm"]:
++                alts.append((x, y))
++        if len(alts) > 1:
++            out["reg_alt"] = ";".join(f"{x:.3f},{y:.3f}" for x, y in alts)
+     return out
+ 
+ 
+@@ -442,25 +460,45 @@
+     return sum(v * wi for (v, _), wi in zip(items, w)) / sum(w), 1 / math.sqrt(sum(w))
+ 
+ 
++def _expand(obs):
++    """값 자리에 후보 목록(모호한 반사 정합)이 있으면 후보마다 관측 집합 하나 (같은 사전확률)."""
++    sets = [[]]
++    for v, s, flip in obs:
++        vals = v if isinstance(v, (list, tuple)) else [v]
++        sets = [o + [(x, s, flip)] for o in sets for x in vals]
++    return sets
++
++
+ def binocular_estimate(obs):
+     """주시안 가설 결합.
+ 
+     obs: [(값, σ, flip)] ― flip=True 인 관측(D)은 '좌안이 돌아갔다' 가설에서 부호가 바뀐다.
+-    반환: (H, σ_H, P(우안 편위), 최소 χ², 가설별 {eye: (추정, χ²)})
++         값이 목록이면(모호한 반사 후보) 후보 × 편위안 가설을 모두 같은 사전확률로 두고 χ² 로 가중한다.
++    반환: (H, σ_H, P(우안 편위), 최소 χ², 가설별 {eye: (추정, χ²)}, 후보별 사후확률)
+     """
+-    w = [1 / s ** 2 for _, s, _ in obs]
++    sets = _expand(obs)
++    w = [1 / s ** 2 for _, s, _ in sets[0]]
+     sd = 1 / math.sqrt(sum(w))
++    hs = []                                                     # (eye, 후보 번호, 추정, χ²)
++    for ci, ob in enumerate(sets):
++        for eye, sg in (("OD", 1.0), ("OS", -1.0)):
++            y = [v * (sg if flip else 1.0) for v, _, flip in ob]
++            d = sum(wi * yi for wi, yi in zip(w, y)) / sum(w)
++            hs.append((eye, ci, d, sum(wi * (yi - d) ** 2 for wi, yi in zip(w, y))))
++    qmin = min(h[3] for h in hs)
++    lk = [math.exp(-(q - qmin) / 2) for *_, q in hs]
++    Z = sum(lk)
++    p_od = sum(l for l, h in zip(lk, hs) if h[0] == "OD") / Z
++    H = sum(l * h[2] for l, h in zip(lk, hs)) / Z
++    var = sd ** 2 + sum(l * (h[2] - H) ** 2 for l, h in zip(lk, hs)) / Z
+     hyp = {}
+-    for eye, sg in (("OD", 1.0), ("OS", -1.0)):
+-        y = [v * (sg if flip else 1.0) for v, _, flip in obs]
+-        d = sum(wi * yi for wi, yi in zip(w, y)) / sum(w)
+-        hyp[eye] = (d, sum(wi * (yi - d) ** 2 for wi, yi in zip(w, y)))
+-    qmin = min(q for _, q in hyp.values())
+-    lk = {e: math.exp(-(q - qmin) / 2) for e, (_, q) in hyp.items()}
+-    p_od = lk["OD"] / (lk["OD"] + lk["OS"])
+-    H = p_od * hyp["OD"][0] + (1 - p_od) * hyp["OS"][0]
+-    var = sd ** 2 + p_od * (hyp["OD"][0] - H) ** 2 + (1 - p_od) * (hyp["OS"][0] - H) ** 2
+-    return H, math.sqrt(var), p_od, qmin, hyp
++    for eye in ("OD", "OS"):
++        m = [(l, h) for l, h in zip(lk, hs) if h[0] == eye]
++        le = sum(l for l, _ in m)
++        hyp[eye] = (sum(l * h[2] for l, h in m) / le if le > 0 else min(m, key=lambda x: x[1][3])[1][2],
++                    min(h[3] for _, h in m))
++    p_cand = [sum(l for l, h in zip(lk, hs) if h[1] == ci) / Z for ci in range(len(sets))]
++    return H, math.sqrt(var), p_od, qmin, hyp, p_cand
+ 
+ 
+ _D_GRID = np.arange(-120.0, 120.01, 0.5)
+@@ -481,7 +519,13 @@
+     for eye, sg in (("OD", 1.0), ("OS", -1.0)):
+         ll = np.zeros_like(G)
+         for v, s, flip in obs:
+-            ll -= 0.5 * ((v - (sg if flip else 1.0) * G) / s) ** 2
++            f = sg if flip else 1.0
++            if isinstance(v, (list, tuple)):                    # 후보 혼합 우도 (같은 사전확률)
++                q = np.stack([-0.5 * ((x - f * G) / s) ** 2 for x in v])
++                mq = q.max(axis=0)
++                ll += mq + np.log(np.exp(q - mq).mean(axis=0))
++            else:
++                ll -= 0.5 * ((v - f * G) / s) ** 2
+         lls[eye] = ll
+     m = max(ll.max() for ll in lls.values())
+     post = {e: 0.5 * prior * np.exp(ll - m) for e, ll in lls.items()}
+@@ -521,10 +565,12 @@
+     ve = {s: K * (raw[f"{s}_iris_y_up_mm"] - y0) for s in SIDES}           # 눈별 수직 (+ 위)
+     S, D = he["OD"] + he["OS"], he["OD"] - he["OS"]
+     v_c = ve["OD"] - ve["OS"]
+-    h_r = v_r = None
++    h_r = v_r = h_cands = None
+     if raw.get("reg_ok"):
+         h_r = -HR * raw["reg_tx_mm"] - cal["reflex_h0_pd"]
+         v_r = -HR * raw["reg_ty_mm"] - cal["reflex_v0_pd"]
++    elif cal.get("reflex_multi_hypothesis") and isinstance(raw.get("reg_alt"), str) and raw["reg_alt"]:
++        h_cands = [-HR * float(t.split(",")[0]) - cal["reflex_h0_pd"] for t in raw["reg_alt"].split(";")]
+     v_ok = bool(raw["OD_v_constrained"] and raw["OS_v_constrained"])
+ 
+     # ---- 수평: S(환자 편향 보정 있으면 빼고, 없으면 사람 간 편향을 잡음에 포함) + D + R
+@@ -539,7 +585,9 @@
+     else:
+         h_cc, s_ch = S, math.hypot(sw_h, s_anat_h)
+     obs = [(h_cc, s_ch, False), (D, s_d, True)] + ([(h_r, sr_h, False)] if h_r is not None else [])
+-    H, sH, p_od, qmin, hyp = binocular_estimate(obs)
++    if h_cands:                                 # 모호한 반사: 후보 목록을 한 관측으로 (수직 반사는 쓰지 않음)
++        obs.append((h_cands, sr_h, False))
++    H, sH, p_od, qmin, hyp, p_cand = binocular_estimate(obs)
+     p_cons = _chi2_sf(qmin, len(obs) - 1)
+     # ---- 수직: 기하 + 반사 (가려진 각막윤부면 반사만 의미 없음 → 판정 보류)
+     if bv is not None:
+@@ -551,6 +599,8 @@
+              dev_h_bias_pd=_r(bh), dev_h_pd=_r(H), dev_h_deg=_r(pd_to_deg(H)), dev_h_sigma_pd=_r(sH),
+              dev_h_p_od=_r(p_od, 3), dev_h_est_if_od=_r(hyp["OD"][0]), dev_h_est_if_os=_r(hyp["OS"][0]),
+              dev_h_consistency_p=_r(p_cons, 3),
++             dev_h_reflex_cands=("/".join(f"{c:+.1f}({100 * p:.0f}%)" for c, p in zip(h_cands, p_cand))
++                                 if h_cands else None),
+              dev_v_canthal_pd=_r(v_c), dev_v_canthal_corr_pd=_r(v_cc), dev_v_reflex_pd=_r(v_r),
+              dev_v_bias_pd=_r(bv), dev_v_pd=_r(V), dev_v_deg=_r(pd_to_deg(V)), dev_v_sigma_pd=_r(sV))
+     # 눈별: 정상 위치 대비 (+ 외편위 / 위쪽). 환자 편향은 양안에 반씩 나눠 뺀다
+@@ -1013,7 +1063,7 @@
+                 truth = 0.0
+             if truth is None:
+                 continue
+-            o = finalize({**d, "reg_ok": 0}, cal_p, None)
++            o = finalize({**d, "reg_ok": 0, "reg_alt": None}, cal_p, None)
+             rows.append(dict(image_id=r["image_id"], patient_id=pid, truth=round(truth, 1), S_only=o["dev_h_canthal_pd"],
+                              model=o["dev_h_pd"], model_sigma=o["dev_h_sigma_pd"], model_conf=o["dev_h_conf"],
+                              D=o["dev_h_asym_pd"], p_od=o["dev_h_p_od"], within_2sigma=int(

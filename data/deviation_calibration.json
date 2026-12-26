@@ -1,0 +1,126 @@
+{
+  "hirschberg_pd_per_mm": 19.9,
+  "limbal_pd_per_mm": 9.3,
+  "medial_a0_mm": 9.491,
+  "medial_y0_mm": 5.311,
+  "reflex_h0_pd": 7.0,
+  "reflex_v0_pd": 0.0,
+  "sigma_reflex_h_pd": 7.1,
+  "sigma_reflex_v_pd": 6.0,
+  "sigma_canthal_within_h_pd": 4.3,
+  "sigma_canthal_within_v_pd": 5.2,
+  "sigma_anat_h_pd": 17.1,
+  "sigma_anat_v_pd": 5.1,
+  "sigma_asym_within_h_pd": 4.8,
+  "sigma_asym_anat_h_pd": 9.6,
+  "normal_h_pd": 10.0,
+  "normal_v_pd": 17.0,
+  "grade_h_pd": [
+    10,
+    20,
+    35
+  ],
+  "grade_v_pd": [
+    17.0,
+    22.0,
+    32.0
+  ],
+  "min_limbus_frac": 0.25,
+  "eye_prob": 0.75,
+  "conf_sigma_pd": [
+    7.0,
+    12.0
+  ],
+  "iris_lr_tol": 0.12,
+  "min_iris_r_px": 20.0,
+  "reg": {
+    "step_mm": 0.08,
+    "half_mm": 6.4,
+    "tmax_mm": 3.0,
+    "min_peak": 0.45,
+    "min_margin": 0.12,
+    "bg_mm": [
+      1.2,
+      2.0
+    ],
+    "max_unstable_mm": 0.3,
+    "v_gate_pd": 28.0
+  },
+  "a0_age_adjust": true,
+  "a0_ref_age": 11.0,
+  "a0_age_curve": [
+    [
+      3,
+      6,
+      9,
+      12,
+      15,
+      20
+    ],
+    [
+      9.59,
+      10.35,
+      11.53,
+      12.57,
+      13.27,
+      13.5
+    ]
+  ],
+  "a0_age_scale": 0.75,
+  "a0_age_scale_sd": 0.35,
+  "age_unknown_range": [
+    3,
+    15
+  ],
+  "prior_sigma_anat_h_mm": 2.0,
+  "prior_sigma_anat_h_nu": 4,
+  "calibrated_from": {
+    "rule": "정렬 상태를 아는 사진만 사용 (PDF 편위량은 쓰지 않음): 반사 정합 성공 사진(실제 편위=R) + PDF 기록상 사진 시점 상태가 ['latent', 'resolved'] 인 환자 사진(실제 편위=0). ['intermittent'] 환자는 대상 아님 → 제외",
+    "excluded_patients": [
+      "04",
+      "05",
+      "06",
+      "07",
+      "08"
+    ],
+    "reference_patients": [
+      "03",
+      "09",
+      "10"
+    ],
+    "known_alignment_patients": [
+      "01",
+      "03",
+      "09",
+      "10",
+      "12"
+    ],
+    "n_known_alignment_photos": 24,
+    "n_reflex_ok": 16,
+    "n_vertical_usable": 14,
+    "sigma_anat_h_prior": {
+      "prior_pd": 18.6,
+      "nu0": 4,
+      "data_pd": 9.6,
+      "nu": 4,
+      "conflict_p": 0.198
+    },
+    "sigma_anat_h_factor": 1.15,
+    "patient_bias_S_pd": {
+      "01": -0.1,
+      "03": 11.3,
+      "09": -15.2,
+      "10": 0.0,
+      "12": 2.7
+    },
+    "sigma_asym_anat_h_factor": 1.29,
+    "patient_asym_D_pd": {
+      "01": -12.5,
+      "03": -3.3,
+      "09": -1.4,
+      "10": 7.1,
+      "12": -7.6
+    },
+    "normal_v_rule": "2 x hypot(사진 간 σ, 사람 간 σ x 1.76) (사람 6명 → SD 단측 90% 상한)"
+  }
+}
