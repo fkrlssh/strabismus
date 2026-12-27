@@ -63,6 +63,8 @@ def main():
     ap.add_argument("--glasses", action="store_true", help="안경/시험테 착용 사진 (렌즈 반사 때문에 반사법 사용 안 함)")
     ap.add_argument("--no-sam", action="store_true", help="SAM 없이 (GrabCut, 품질 낮음 ― 권장하지 않음)")
     ap.add_argument("--accurate", action="store_true", help="SAM ViT-H + 전체 얼굴 검출 (데이터셋 라벨과 동일, 느림)")
+    ap.add_argument("--periseg", type=Path, nargs="?", const=Path("models/periseg_foldall.pth"), default=None,
+                    help="SAM 대신 파인튜닝한 눈 분할 모델 (기본 models/periseg_foldall.pth, README §16)")
     args = ap.parse_args()
     if not args.images and not args.json:
         ap.error("사진 경로 또는 --json 을 주세요")
@@ -76,8 +78,13 @@ def main():
         t0 = time.perf_counter()
         det = FaceDetector(MODEL_PATH)
         ck = SAM_CKPT if args.accurate or not SAM_FAST_CKPT.exists() else SAM_FAST_CKPT
-        sam = None if args.no_sam or not ck.exists() else SamSegmenter(ck)
-        print(f"모델 준비 {time.perf_counter() - t0:.1f}s  (SAM: {ck.name if sam else '없음'})")
+        if args.periseg:
+            from periseg import PeriSegmenter
+            ck = args.periseg if args.periseg.is_absolute() else Path(__file__).resolve().parents[1] / args.periseg
+            sam = PeriSegmenter(ck)
+        else:
+            sam = None if args.no_sam or not ck.exists() else SamSegmenter(ck)
+        print(f"모델 준비 {time.perf_counter() - t0:.1f}s  (분할: {ck.name if sam else '없음'})")
         for p in map(Path, args.images):
             img = imread(p)                      # EXIF 회전 적용된 상태로 읽힘
             stem = p.stem

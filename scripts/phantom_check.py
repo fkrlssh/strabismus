@@ -177,7 +177,12 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--summary", action="store_true")
+    ap.add_argument("--seg", choices=["sam", "periseg"], default="sam",
+                    help="빠른 자동 라벨의 분할기. periseg = 바탕 환자를 학습에서 뺀 fold 모델(models/periseg_fold{k}.pth)")
     args = ap.parse_args()
+    global OUT_DIR
+    if args.seg == "periseg":
+        OUT_DIR = ROOT / "outputs" / "phantom_check_periseg"
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     base_cal = json.loads(json.dumps(dv.DEFAULT_CAL))
     raw = dv.raw_all(base_cal)
@@ -187,10 +192,19 @@ def main():
     det = sam = None
     if not args.summary:
         from auto_label import MODEL_PATH, SAM_FAST_CKPT, FaceDetector, SamSegmenter
-        det, sam = FaceDetector(MODEL_PATH), SamSegmenter(SAM_FAST_CKPT)
+        det = FaceDetector(MODEL_PATH)
+        if args.seg == "sam":
+            sam = SamSegmenter(SAM_FAST_CKPT)
+        else:
+            from periseg import PeriSegmenter
+            fold = pd.read_csv(CSV_DIR / "labels.csv", dtype={"patient_id": str}).groupby("patient_id").fold.first()
+            segs = {}
     rows = []
     for b in bases.itertuples():
         cal = cals[b.patient_id]
+        if det is not None and args.seg == "periseg":
+            k = int(fold[b.patient_id])
+            sam = segs.setdefault(k, PeriSegmenter(ROOT / "models" / f"periseg_fold{k}.pth"))
         img = imread(IMG_DIR / f"{b.image_id}.jpg")
         js = load_json(LABELME_DIR / f"{b.image_id}.json")
         flags = {"glasses": bool(b.glasses), "trial_frame": bool(b.trial_frame)}

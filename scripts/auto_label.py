@@ -453,7 +453,7 @@ def _sam_eye(sam, shape, c, r, lat, med, sclera_pts, ring):
     m, _ = sam.vote([c] + sclera_pts, neg, box)
     eye = _clean_mask(m, c)
     if eye is None:
-        return None, None
+        return None
     ring_area = max(1.0, cv2.contourArea(ring.astype(np.float32)))
     ratio = eye.sum() / ring_area
     if not (0.4 <= ratio <= 2.6):
@@ -587,7 +587,13 @@ def label_eye(img, eye, side, sam=None, debug=None, r_fixed=None):
     # --- 안검열: SAM (없으면 GrabCut)
     eye_m, iris_vis = None, None
     sclera_pts = _sclera_points(ic_mp, ir_mp, lat_r, med_r)
-    if sam is not None:
+    if sam is not None and hasattr(sam, "segment_roi"):      # 학습한 눈 분할 모델(periseg.PeriSegmenter)
+        pe, pi = sam.segment_roi(roi)
+        eye_m = _clean_mask(pe, ic_mp)
+        if eye_m is not None:
+            iris_vis = _clean_mask(pi & eye_m, ic_mp, open_k=3, close_k=7)
+            meta["eye_source"] = "periseg"
+    elif sam is not None:
         sam.set_image(roi)
         eye_m = _sam_eye(sam, shape, ic_mp, ir_mp, lat_r, med_r, sclera_pts, ring_r)
         if eye_m is not None:
@@ -603,7 +609,7 @@ def label_eye(img, eye, side, sam=None, debug=None, r_fixed=None):
         meta["iris_prompt"] = "dark_blob"
         sclera_pts = _sclera_points(ic0, ir_mp, lat_r, med_r)
     r_fix = None if r_fixed is None else r_fixed * (sx + sy) / 2
-    if sam is not None and meta["eye_source"].startswith("sam"):
+    if iris_vis is None and sam is not None and meta["eye_source"].startswith("sam"):
         iris_vis = _sam_iris(sam, eye_m, ic0, ir_mp, sclera_pts)
 
     # --- 홍채 원(각막윤부)
