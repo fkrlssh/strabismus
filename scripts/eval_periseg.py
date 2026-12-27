@@ -1,12 +1,13 @@
 """분할기별 자동 라벨 정확도: 검수 라벨(data/labelme) 대비 홍채 중심·반경, 내안각 오차.
 
-  python scripts/eval_periseg.py label --seg fold  --images orig   --out runs/periseg/fold_orig
-  python scripts/eval_periseg.py label --seg init  --images zip700 --zip-dir runs/zip700/dataset --out runs/periseg/init_zip700
+  python scripts/eval_periseg.py label --seg periseg --images orig --out runs/periseg/fold_orig
+  python scripts/eval_periseg.py label --seg periseg --ps-ckpt "periseg_synth_fold{fold}_s{seed}.pth" --ps-seeds 0 1 2 --ps-tta --ps-limbus --out ...
+  python scripts/eval_periseg.py label --seg init --images zip700 --zip-dir runs/zip700/dataset --out runs/periseg/init_zip700
   python scripts/eval_periseg.py compare runs/periseg/fold_orig runs/zip700/labelme ...
 
---seg fold : 사진마다 그 환자를 학습에서 뺀 fold 모델(models/periseg_fold{k}.pth)
---seg init : 파인튜닝 전 Periorbital 원본(models/periseg_init_combine.pth)
---seg sam  : 기존 SAM ViT-H
+--seg periseg : 사진마다 그 환자를 학습에서 뺀 fold 모델 (--ps-* 옵션, periseg.add_cli)
+--seg init    : 파인튜닝 전 Periorbital 원본(models/periseg_init_combine.pth)
+--seg sam     : 기존 SAM ViT-H
 오차는 mm 로 환산(홍채 지름 = HVID 11.7mm). 1mm 홍채 이동 ≈ 9.3Δ (deviation.py K).
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from auto_label import SAM_CKPT, FaceDetector, SamSegmenter, label_image, load_manual_flags  # noqa: E402
 from common import CSV_DIR, HVID_MM, IMG_DIR, LABELME_DIR, MODEL_PATH, ROOT, imread, save_json  # noqa: E402
-from periseg import PeriSegmenter  # noqa: E402
+import periseg  # noqa: E402
 
 
 def zip_paths(zip_dir):
@@ -39,9 +40,10 @@ def cmd_label(args):
     cache = {}
 
     def seg_for(fold):
-        key = {"fold": f"periseg_fold{fold}.pth", "init": "periseg_init_combine.pth", "all": "periseg_foldall.pth"}.get(args.seg, "sam")
+        key = fold if args.seg == "periseg" else args.seg
         if key not in cache:
-            cache[key] = SamSegmenter(SAM_CKPT) if key == "sam" else PeriSegmenter(ROOT / "models" / key)
+            cache[key] = (periseg.from_cli(args, fold, ROOT) if args.seg == "periseg" else SamSegmenter(SAM_CKPT)
+                          if args.seg == "sam" else periseg.PeriSegmenter(ROOT / "models" / "periseg_init_combine.pth"))
         return cache[key]
 
     for r in lab.itertuples():
@@ -106,11 +108,40 @@ def cmd_compare(args):
     print(df.groupby("dir").apply(summ).round(2).to_string())
 
 
+def cmd_phantom(args):
+    """팬텀 결과(phantom.csv) → 채택 기준 지표 (자동 라벨 경로, mixture 규칙).
+    설계 = 고정 모드 수평 156건, 검증 = 무작위 모드 수평 156건 (README §16.2)."""
+    out = []
+    for d in args.dirs:
+        df = pd.read_csv(Path(d) / "phantom.csv")
+        df = df[(df.path == "synth") & (df.rule == "mixture")]
+        ok = df.h_type == df.true_h_type
+        row = {"run": Path(d).name}
+        for mode in ("fixed", "random"):
+            m = (df["mode"] == mode) & (df.axis == "h")
+            row[f"{mode}_h"] = f"{int(ok[m].sum())}/{int(m.sum())}"
+            for a in (12, 20, 30):
+                ma = m & (df.dpd.abs() == a)
+                row[f"{mode}_{a}"] = int(ok[ma].sum())
+            # 수직: phantom_check.write_summary §5 와 같게 ±20·30Δ, 판정 가능, 방향과 위로 간 눈(V 부호)까지 맞아야 정답
+            mv = (df["mode"] == mode) & (df.axis == "v") & (df.dpd.abs() >= 20)
+            dec = mv & df.v_type.isin(["hyper", "hypo"])
+            hit = dec & (df.v_type == df.true_v_dir) & (np.sign(df.V) == np.sign(df.true_v))
+            row[f"{mode}_v_dir"] = f"{int(hit.sum())}/{int(dec.sum())} (판정 {int(dec.sum())}/{int(mv.sum())})"
+        b = df["mode"] == "base"
+        row["base_spec"] = f"{int(ok[b].sum())}/{int(b.sum())}"
+        v = df["mode"] == "version"
+        row["version_normal"] = f"{int(ok[v].sum())}/{int(v.sum())}"
+        out.append(row)
+    print(pd.DataFrame(out).set_index("run").to_string())
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("label")
-    a.add_argument("--seg", choices=["fold", "init", "all", "sam"], required=True)
+    a.add_argument("--seg", choices=["periseg", "init", "sam"], required=True)
+    periseg.add_cli(a)
     a.add_argument("--images", choices=["orig", "zip700"], default="orig")
     a.add_argument("--zip-dir", default=str(ROOT / "runs" / "zip700" / "dataset"))
     a.add_argument("--out", required=True)
@@ -118,8 +149,10 @@ def main():
     b.add_argument("dirs", nargs="+")
     b.add_argument("--zip-dir", default=None)
     b.add_argument("--csv", default=str(ROOT / "runs" / "periseg" / "compare.csv"))
+    c = sub.add_parser("phantom")
+    c.add_argument("dirs", nargs="+", help="outputs/phantom_check* 폴더")
     args = ap.parse_args()
-    cmd_label(args) if args.cmd == "label" else cmd_compare(args)
+    {"label": cmd_label, "compare": cmd_compare, "phantom": cmd_phantom}[args.cmd](args)
 
 
 if __name__ == "__main__":

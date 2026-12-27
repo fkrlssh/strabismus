@@ -46,43 +46,62 @@ def eye_roi(img, eye_poly, med, lat):
     return img[y0:y1, x0:x1], (x0, y0)
 
 
+def roi_target(img, S, eye, scale=1.0):
+    """라벨(shape 이름→shape) 한 눈 → (ROI, target uint8 {0 눈 밖, 1 안검열-홍채, 2 홍채}, (x0, y0)). 라벨이 모자라면 None."""
+    need = [f"eye_{eye}", f"iris_{eye}", f"medial_canthus_{eye}", f"lateral_canthus_{eye}"]
+    if not all(k in S for k in need):
+        return None
+    poly = np.array(S[f"eye_{eye}"]["points"], np.float64) * scale
+    (cx, cy), (ex, _) = np.array(S[f"iris_{eye}"]["points"]) * scale
+    med = np.array(S[f"medial_canthus_{eye}"]["points"][0]) * scale
+    lat = np.array(S[f"lateral_canthus_{eye}"]["points"][0]) * scale
+    crop, (x0, y0) = eye_roi(img, poly, med, lat)
+    if crop.size == 0:
+        return None
+    h, w = crop.shape[:2]
+    ss = 8   # 서브픽셀 래스터화
+    eye_m = np.zeros((h * ss, w * ss), np.uint8)
+    cv2.fillPoly(eye_m, [np.round((poly - [x0, y0]) * ss).astype(np.int32)], 1)
+    iris_m = np.zeros_like(eye_m)
+    cv2.circle(iris_m, (int(round((cx - x0) * ss)), int(round((cy - y0) * ss))), int(round(abs(ex - cx) * ss)), 1, -1)
+    eye_m = cv2.resize(eye_m, (w, h), interpolation=cv2.INTER_AREA)
+    iris_m = cv2.resize(iris_m, (w, h), interpolation=cv2.INTER_AREA)
+    tgt = np.zeros((h, w), np.uint8)
+    tgt[eye_m > 0] = 1
+    tgt[(eye_m > 0) & (iris_m > 0)] = 2
+    return crop, tgt, (x0, y0)
+
+
+def usable_eyes(js):
+    """학습에 쓸 눈: exclude 플래그·AI 검수 판독불가·윤곽불량 제외."""
+    if js.get("flags", {}).get("exclude"):
+        return []
+    rev = js.get("ai_review", {})
+    return [e for e in ("OD", "OS") if not (rev.get(e, {}).get("unreadable") or rev.get(e, {}).get("contour_bad"))]
+
+
 def ours_samples(image_ids, img_dir=None, scale=1.0):
-    """[(roi_bgr, target uint8{0,1,2,255}, meta)] — img_dir/scale 로 저해상도 판(700px)에도 같은 라벨을 씀."""
+    """[(roi_bgr, target, meta)] — img_dir/scale 로 저해상도 판(700px)에도 같은 라벨을 씀."""
     out = []
     for iid in image_ids:
         js = json.load(open(LABELME_DIR / f"{iid}.json", encoding="utf-8"))
-        if js.get("flags", {}).get("exclude"):
-            continue
-        path = (img_dir / f"{iid}.png") if img_dir else (IMG_DIR / f"{iid}.jpg")
-        img = imread(path)
+        img = imread((img_dir / f"{iid}.png") if img_dir else (IMG_DIR / f"{iid}.jpg"))
         S = {s["label"]: s for s in js["shapes"]}
-        rev = js.get("ai_review", {})
-        for eye in ("OD", "OS"):
-            need = [f"eye_{eye}", f"iris_{eye}", f"medial_canthus_{eye}", f"lateral_canthus_{eye}"]
-            if not all(k in S for k in need):
-                continue
-            r = rev.get(eye, {})
-            if r.get("unreadable") or r.get("contour_bad"):
-                continue
-            poly = np.array(S[f"eye_{eye}"]["points"], np.float64) * scale
-            (cx, cy), (ex, _) = np.array(S[f"iris_{eye}"]["points"]) * scale
-            med = np.array(S[f"medial_canthus_{eye}"]["points"][0]) * scale
-            lat = np.array(S[f"lateral_canthus_{eye}"]["points"][0]) * scale
-            crop, (x0, y0) = eye_roi(img, poly, med, lat)
-            if crop.size == 0:
-                continue
-            h, w = crop.shape[:2]
-            ss = 8   # 서브픽셀 래스터화
-            eye_m = np.zeros((h * ss, w * ss), np.uint8)
-            cv2.fillPoly(eye_m, [np.round((poly - [x0, y0]) * ss).astype(np.int32)], 1)
-            iris_m = np.zeros_like(eye_m)
-            cv2.circle(iris_m, (int(round((cx - x0) * ss)), int(round((cy - y0) * ss))), int(round(abs(ex - cx) * ss)), 1, -1)
-            eye_m = cv2.resize(eye_m, (w, h), interpolation=cv2.INTER_AREA)
-            iris_m = cv2.resize(iris_m, (w, h), interpolation=cv2.INTER_AREA)
-            tgt = np.zeros((h, w), np.uint8)
-            tgt[eye_m > 0] = 1
-            tgt[(eye_m > 0) & (iris_m > 0)] = 2
-            out.append((crop, tgt, dict(image_id=iid, eye=eye, x0=x0, y0=y0)))
+        for eye in usable_eyes(js):
+            rt = roi_target(img, S, eye, scale)
+            if rt is not None:
+                out.append((rt[0], rt[1], dict(image_id=iid, eye=eye, x0=rt[2][0], y0=rt[2][1])))
+    return out
+
+
+def synth_samples(image_ids, bank_dir):
+    """synth_bank.py 가 만든 합성 표본 중 image_ids(학습 환자) 것만."""
+    keep, out = set(image_ids), []
+    meta = pd.read_csv(Path(bank_dir) / "bank.csv")
+    for r in meta[meta.image_id.isin(keep)].itertuples():
+        crop = imread(Path(bank_dir) / f"{r.sample}.png")
+        tgt = imread(Path(bank_dir) / f"{r.sample}_t.png", cv2.IMREAD_GRAYSCALE)
+        out.append((crop, tgt, dict(image_id=r.image_id, eye=r.eye)))
     return out
 
 
@@ -169,6 +188,8 @@ def main():
     ap.add_argument("--bs", type=int, default=16)
     ap.add_argument("--ours-frac", type=float, default=0.5, help="배치 중 우리 표본 비율")
     ap.add_argument("--lr", type=float, default=5e-5)
+    ap.add_argument("--synth-dir", default=None, help="synth_bank.py 출력 폴더 (학습 환자 것만 씀)")
+    ap.add_argument("--synth-frac", type=float, default=0.5, help="우리 표본 중 합성 표본 비율")
     ap.add_argument("--out", default=None)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
@@ -185,10 +206,13 @@ def main():
         k = int(args.fold)
         tr_ids, te_ids = lab.image_id[lab.fold != k].tolist(), lab.image_id[lab.fold == k].tolist()
     ours_tr, ours_te = ours_samples(tr_ids), ours_samples(te_ids)
+    synth_tr = synth_samples(tr_ids, args.synth_dir) if args.synth_dir else []
+    assert not set(m["image_id"] for *_, m in synth_tr) & set(te_ids), "평가 fold 환자의 합성 표본이 섞임"
     peri = peri_samples(args.peri)
     peri_val = peri[:200]
     peri = peri[200:]
-    print(f"fold={args.fold}: ours train {len(ours_tr)} eyes / held-out {len(ours_te)} eyes, periorbital {len(peri)} half-images", flush=True)
+    print(f"fold={args.fold}: ours train {len(ours_tr)} eyes (+{len(synth_tr)} synthetic) / held-out {len(ours_te)} eyes, "
+          f"periorbital {len(peri)} half-images", flush=True)
 
     model = load_weights(build_model(), args.init).to(device)
     model.train()
@@ -200,7 +224,8 @@ def main():
     n_ours = int(round(args.bs * args.ours_frac))
     t0 = time.time()
     for step in range(1, args.steps + 1):
-        bo = [augment(*rng.choice(ours_tr)[:2], rng) for _ in range(n_ours)]
+        bo = [augment(*rng.choice(synth_tr if synth_tr and rng.random() < args.synth_frac else ours_tr)[:2], rng)
+              for _ in range(n_ours)]
         bp = [augment(*rng.choice(peri), rng) for _ in range(args.bs - n_ours)]
         xo, to_ = to_batch(bo, device)
         xp, tp = to_batch(bp, device)
@@ -220,9 +245,11 @@ def main():
             if ours_te and step % 1000 == 0:
                 msg += f" held-out {eval_ours(model, ours_te, device)}"
             print(msg, flush=True)
-    out = Path(args.out or ROOT / "models" / f"periseg_fold{args.fold}.pth")
+    out = Path(args.out or ROOT / "models" / (f"periseg_synth_fold{args.fold}_s{args.seed}.pth" if args.synth_dir
+                                              else f"periseg_fold{args.fold}_s{args.seed}.pth"))
     torch.save(model.state_dict(), out)
-    res = dict(fold=args.fold, steps=args.steps, held_out=eval_ours(model, ours_te, device) if ours_te else None,
+    res = dict(fold=args.fold, steps=args.steps, seed=args.seed, synth_dir=args.synth_dir, synth_frac=args.synth_frac,
+               n_synth=len(synth_tr), held_out=eval_ours(model, ours_te, device) if ours_te else None,
                peri_val_grouped=eval_ours(model, [(a, np.where(np.isin(b, [0, BROW, LID]), 0, np.where(b == IRIS, 2, 1)).astype(np.uint8), None) for a, b in peri_val], device))
     print("final", json.dumps(res), flush=True)
     json.dump(res, open(out.with_suffix(".json"), "w"), indent=1)

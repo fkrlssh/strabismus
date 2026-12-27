@@ -545,6 +545,38 @@ def _fit_iris_iou(iris_vis, eye, c0, r0, lam_r=0.06, lam_c=0.02, r_fixed=None):
 
 
 # ============================================================ 눈 1개 처리
+def _fit_limbus_roi(iris_vis, eye_m, med, lat, r_fixed=None):
+    """보이는 홍채 마스크 윤곽 → 가린 윤부를 복원한 원 (limbus.fit_limbus, jongmin). 실패하면 None.
+
+    fit_limbus 는 위·아래 눈꺼풀 가림만 모형화한다. 홍채 좌우 끝이 안검열 경계(눈구석)에 닿아 잘린 눈은
+    잘린 선을 윤부로 잡아 중심이 밀리므로 None → 가림을 직접 다루는 _fit_iris_iou 로 넘긴다.
+    """
+    from limbus import fit_limbus
+    big = cv2.resize(iris_vis.astype(np.float32), None, fx=4, fy=4, interpolation=cv2.INTER_LINEAR)
+    cnts = cv2.findContours((big > 0.5).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[-2]
+    if not cnts:
+        return None
+    c = max(cnts, key=cv2.contourArea)[:, 0].astype(np.float64)
+    if len(c) < 40:
+        return None
+    c = (c + 0.5) / 4 - 0.5
+    u = (med - lat) / max(1e-6, np.linalg.norm(med - lat))
+    rot = np.array([u, [-u[1], u[0]]])                  # 사진 좌표 → 눈꼬리 축 좌표 (fit_limbus 는 x = 눈 축 가정)
+    q = c @ rot.T
+    em = eye_m.astype(np.uint8)
+    rim = cv2.dilate(em - cv2.erode(em, _ell(3)), _ell(5)).astype(bool)
+    ix = np.clip(np.round(c).astype(int), 0, [em.shape[1] - 1, em.shape[0] - 1])
+    on_rim = rim[ix[:, 1], ix[:, 0]]
+    w = np.ptp(q[:, 0])
+    for end in (q[:, 0] < q[:, 0].min() + 0.08 * w, q[:, 0] > q[:, 0].max() - 0.08 * w):
+        if on_rim[end].mean() > 0.5:
+            return None
+    f = fit_limbus(q, radius=r_fixed)
+    if f.get("status") != "ok":
+        return None
+    return np.asarray(f["center"]) @ rot, float(f["radii"][0])
+
+
 def label_eye(img, eye, side, sam=None, debug=None, r_fixed=None):
     """r_fixed: 홍채 반경을 이 값(원본 px)으로 고정(양안 크기 일치 보정용)."""
     H, W = img.shape[:2]
@@ -614,7 +646,12 @@ def label_eye(img, eye, side, sam=None, debug=None, r_fixed=None):
 
     # --- 홍채 원(각막윤부)
     ic, ir = None, None
-    if iris_vis is not None:
+    if iris_vis is not None and getattr(sam, "limbus", False):
+        lf = _fit_limbus_roi(iris_vis, eye_m, med_r, lat_r, r_fix)
+        if lf is not None:
+            ic, ir = lf
+            meta["iris_source"] = "periseg+limbus"
+    if ic is None and iris_vis is not None:
         fit = _fit_iris_iou(iris_vis, eye_m, ic0, ir_mp, r_fixed=r_fix)
         if fit is not None and fit[2] >= 0.75:
             ic, ir = fit[0], fit[1]

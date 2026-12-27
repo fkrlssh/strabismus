@@ -71,9 +71,12 @@ def _odd(k):
     return max(3, k + (k + 1) % 2)
 
 
-def synth_rotation(img, js, side, axis, dpd, cal, L_i=None, L_c=None):
+def synth_rotation(img, js, side, axis, dpd, cal, L_i=None, L_c=None,
+                   inpaint=cv2.INPAINT_TELEA, er_mm=0.5, ramp=(0.8, 2.0), return_warp=False):
     """side 눈을 axis('h' 수평: +귀쪽=외편위 / 'v' 수직: +위) 방향으로 dpd Δ 돌린 사진과 이동 벡터(px).
-    L_i, L_c(mm) 를 주면 그 물리 상수로 합성(무작위 물리 모드), 아니면 고정 모드 값(GEN_FIXED_*)."""
+    L_i, L_c(mm) 를 주면 그 물리 상수로 합성(무작위 물리 모드), 아니면 고정 모드 값(GEN_FIXED_*).
+    inpaint·er_mm·ramp 는 학습용 합성(synth_bank.py)에서만 바꾼다(팬텀 생성 방식을 그대로 외우지 않게).
+    return_warp=True 면 (x0, y0, mx, my, blend) 도 돌려준다: 같은 변형으로 학습 target 을 만들기 위함."""
     E = parse_labelme(js)["eyes"]
     R = dv.face_frame(E)
     ppm = dv.binocular_scale(E)
@@ -114,14 +117,14 @@ def synth_rotation(img, js, side, axis, dpd, cal, L_i=None, L_c=None):
     delta = np.repeat(hl[..., None], 3, axis=2)
     # ---- 2) 안구 바깥으로 이어 그리기. 안검열 다각형 가장자리는 눈꺼풀 테두리·속눈썹이 섞여 있으므로
     #         0.5mm 안쪽(M_in)만 '안구'로 보고, 그 바깥 테두리 띠는 움직이지 않는 눈꺼풀로 둔다.
-    er = max(3, int(round(0.5 * ppm)))
+    er = max(3, int(round(er_mm * ppm)))
     M_in = cv2.erode(M, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * er + 1, 2 * er + 1)))
-    globe = cv2.inpaint(base, (1 - M_in).astype(np.uint8), 5, cv2.INPAINT_TELEA)
+    globe = cv2.inpaint(base, (1 - M_in).astype(np.uint8), 5, inpaint)
     M = M_in
     # ---- 3) 이동장: 내안각 근처는 0 → 1
     med, _ = dv._canthi(e, side)
     dmed = np.hypot(xx - (med[0] - off[0]), yy - (med[1] - off[1])) / ppm
-    phi = np.clip((dmed - 0.8) / (2.0 - 0.8), 0, 1).astype(np.float32)
+    phi = np.clip((dmed - ramp[0]) / (ramp[1] - ramp[0]), 0, 1).astype(np.float32)
     mx, my = (xx - phi * s_i[0]).astype(np.float32), (yy - phi * s_i[1]).astype(np.float32)
     moved = cv2.remap(globe, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
     rx, ry = (xx - s_r[0]).astype(np.float32), (yy - s_r[1]).astype(np.float32)
@@ -132,6 +135,8 @@ def synth_rotation(img, js, side, axis, dpd, cal, L_i=None, L_c=None):
     out_roi = ms * comp + (1 - ms) * roi.astype(np.float32)
     out = img.copy()
     out[y0:y1, x0:x1] = np.clip(out_roi, 0, 255).astype(np.uint8)
+    if return_warp:
+        return out, s_i, s_r, (x0, y0, mx, my, ms[..., 0])
     return out, s_i, s_r
 
 
@@ -178,12 +183,23 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--summary", action="store_true")
     ap.add_argument("--seg", choices=["sam", "periseg"], default="sam",
-                    help="빠른 자동 라벨의 분할기. periseg = 바탕 환자를 학습에서 뺀 fold 모델(models/periseg_fold{k}.pth)")
+                    help="빠른 자동 라벨의 분할기. periseg = 바탕 환자를 학습에서 뺀 fold 모델(--ps-ckpt 의 {fold})")
+    ap.add_argument("--out-name", default=None, help="결과 폴더 outputs/<이름> (기본: phantom_check / phantom_check_periseg)")
+    import periseg
+    periseg.add_cli(ap)
     args = ap.parse_args()
     global OUT_DIR
-    if args.seg == "periseg":
-        OUT_DIR = ROOT / "outputs" / "phantom_check_periseg"
+    if args.out_name or args.seg == "periseg":
+        OUT_DIR = ROOT / "outputs" / (args.out_name or "phantom_check_periseg")
+    if args.seg == "periseg" and "{fold}" not in args.ps_ckpt:
+        ap.error("팬텀은 바탕 환자를 학습에서 뺀 fold 모델만 씀: --ps-ckpt 에 {fold} 필요")
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    # 자동 라벨 캐시(OUT_DIR/labels)는 분할기 설정이 같을 때만 재사용
+    cfg = {"seg": args.seg, **(periseg.cli_config(args) if args.seg == "periseg" else {})}
+    cfg_path = OUT_DIR / "config.json"
+    if cfg_path.exists() and load_json(cfg_path) != cfg:
+        ap.error(f"{OUT_DIR} 에 다른 설정의 라벨 캐시가 있음 ({load_json(cfg_path)}) → --out-name 으로 새 폴더 지정")
+    save_json(cfg_path, cfg)
     base_cal = json.loads(json.dumps(dv.DEFAULT_CAL))
     raw = dv.raw_all(base_cal)
     cals = {pid: dv.calibrate(raw[raw["patient_id"] != pid], base_cal, verbose_notes=False) for pid in BASE_PICK}
@@ -196,7 +212,6 @@ def main():
         if args.seg == "sam":
             sam = SamSegmenter(SAM_FAST_CKPT)
         else:
-            from periseg import PeriSegmenter
             fold = pd.read_csv(CSV_DIR / "labels.csv", dtype={"patient_id": str}).groupby("patient_id").fold.first()
             segs = {}
     rows = []
@@ -204,7 +219,9 @@ def main():
         cal = cals[b.patient_id]
         if det is not None and args.seg == "periseg":
             k = int(fold[b.patient_id])
-            sam = segs.setdefault(k, PeriSegmenter(ROOT / "models" / f"periseg_fold{k}.pth"))
+            if k not in segs:
+                segs[k] = periseg.from_cli(args, k, ROOT)
+            sam = segs[k]
         img = imread(IMG_DIR / f"{b.image_id}.jpg")
         js = load_json(LABELME_DIR / f"{b.image_id}.json")
         flags = {"glasses": bool(b.glasses), "trial_frame": bool(b.trial_frame)}

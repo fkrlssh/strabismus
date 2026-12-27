@@ -943,6 +943,10 @@ python -I scripts\experiments\reflex_improve\null_and_color.py    :: 회전 기�
 
 ## 16. 눈 분할 모델 파인튜닝 (2026-12-27)
 
+> **지금 기본값은 §16.2의 설정이다**(합성 편위 학습 + 시드 3개 앙상블). 아래 §16.1은 그 전 단계 기록이다.
+
+### 16.1 첫 파인튜닝
+
 §13.4 팬텀에서 정확도를 깎는 주원인이 **분할 오차**였다(정확한 라벨 기울기 0.76 vs 자동 0.49). 그래서 판정 규칙은 그대로 두고, `auto_label.label_eye`에서 SAM이 만들던 **안검열·보이는 홍채 마스크만** 학습한 모델로 바꿀 수 있게 했다. 원 적합·동공·반사·안각 단계는 같다.
 
 - 모델: DeepLabV3-ResNet101. [Periorbital 데이터셋](https://arxiv.org/abs/2409.20407)(눈 주위 2,842장, 홍채·흰자위·눈물언덕·눈꺼풀·눈썹 픽셀 라벨, CC BY 4.0, 가중치 MIT)으로 사전학습된 `combine.pth`에서 시작한다.
@@ -951,11 +955,10 @@ python -I scripts\experiments\reflex_improve\null_and_color.py    :: 회전 기�
 - 평가: 환자 단위 4-fold(`labels.csv`의 `fold`). 사진마다 **그 환자를 학습에서 뺀 모델**로 라벨링했다.
 
 ```bat
-python scripts\train_periseg.py --fold 0 --init models\periseg_init_combine.pth --peri <periorbital_dataset 폴더>   :: fold 0–3, all
-python scripts\eval_periseg.py label --seg fold --images orig --out runs\periseg\fold_orig
+python scripts\train_periseg.py --fold 0 --init models\periseg_init_combine.pth --peri <periorbital_dataset 폴더> --out models\periseg_fold0.pth   :: fold 0–3, all
+python scripts\eval_periseg.py label --seg periseg --ps-ckpt periseg_fold{fold}.pth --ps-seeds 0 --images orig --out runs\periseg\fold_orig
 python scripts\eval_periseg.py compare runs\periseg\fold_orig ...
-python scripts\phantom_check.py --seg periseg          :: → outputs\phantom_check_periseg\
-python scripts\detect_strabismus.py 사진.jpg --periseg  :: 새 사진 판정에 사용 (models\periseg_foldall.pth)
+python scripts\phantom_check.py --seg periseg --ps-ckpt periseg_fold{fold}.pth --ps-seeds 0 --out-name phantom_B0
 ```
 
 **결과 (A6000, fold당 3,000스텝 약 12분)**
@@ -983,3 +986,67 @@ python scripts\detect_strabismus.py 사진.jpg --periseg  :: 새 사진 판정�
 - **해석:** 화질이 나쁜 사진에서 크게 좋아졌고(특이도 4/9 → 9/9), 원본에서는 판정이 같다. 팬텀에서 직선성·반사·수직이 좋아졌지만, 큰 편위(30Δ) 민감도는 상한(85%)과 여전히 차이가 크다.
 - **02는 여전히 놓친다.** 사진 시점에 사시가 보이는 유일한 환자이고 사진이 1장이라, 측정값이 기준(10Δ) 근처에서 흔들린다(−2 ~ −13Δ).
 - **한계:** 학습 라벨이 사람 검수가 아니라 SAM 자동 라벨 + AI 검수다. 원본에서 SAM보다 정밀해졌다고 말할 근거는 없다. 사람이 검수한 라벨, 팬텀식 합성 편위를 학습 증강에 넣는 것이 다음 단계다.
+
+### 16.2 합성 편위 학습 · 가린 윤부 복원 · 앙상블/TTA (2026-12-27)
+
+§16.1 뒤에도 큰 편위(30Δ) 민감도가 자동 경로 58% vs 정확한 라벨 85%로 차이가 컸다. 세 가지를 시험했다.
+
+1. **합성 편위 학습** (`synth_bank.py`): 학습 환자 사진의 한 눈(20%는 두 눈을 같은 방향 = 시선 이동)을 5–40Δ 돌린 눈 ROI 2,060개를 만들어 우리 표본의 절반으로 섞었다. 크게 돌아가 눈구석·눈꺼풀에 가린 홍채가 실제 학습 데이터에 거의 없었기 때문이다.
+   - target은 사진과 **같은 변형장**으로 원래 홍채 원판을 옮겨 만든다(내안각 근처는 덜 움직이고 눈꺼풀 띠는 그대로).
+   - 팬텀 점수가 생성기를 외워 부풀지 않도록 생성 설정을 팬텀과 겹치지 않게 했다: 눈 메우기 NS(팬텀 TELEA), 눈꺼풀 띠 0.3–0.4·0.6–0.7mm(팬텀 0.5), 내안각 이동 경사(팬텀 0.8–2.0mm와 다른 구간), 물리 상수 균등분포(팬텀 정규분포), 각도 연속값. 반사 층 분리와 섞기는 같으므로 **합성 학습 모델의 팬텀 점수는 상한으로 본다.**
+   - 평가 fold 환자의 합성 표본은 학습에 들어가지 않는다(`train_periseg.py`에 assert).
+2. **가린 윤부 복원** (`limbus.py`, jongmin 브랜치 `eye_training/limbus.py` 787e498에서 옮김): 학습한 모델의 보이는 홍채 윤곽에 RANSAC 원 + 가중 최소제곱 타원을 맞춘다. 홍채 좌우 끝이 눈구석에 잘린 눈은 이 방법이 잘린 선을 윤부로 잡으므로 기존 `_fit_iris_iou`로 넘긴다(`test_fit_limbus_roi.py`).
+3. **앙상블·TTA**: 4-fold 모델 앙상블은 평가 환자를 본 모델이 섞여 우리 데이터로 평가할 수 없다. 그래서 **fold마다 시드 3개 모델의 앙상블**과 좌우 반전 평균(TTA)을 따로 평가했다. 배포는 전체 학습 모델 시드 3개로 같은 구성을 쓴다.
+
+**채택 기준 (결과를 보기 전에 정함)**
+- 설계: 팬텀 고정 모드 수평 156건 유형 일치가 늘고, 바탕(정렬) 13장 특이도가 떨어지지 않는다.
+- 검증: 팬텀 무작위 모드 수평 156건이 나빠지지 않고, 실제 16장에 새 오류가 없고, 실제 사진 라벨 오차(수평 성분 상위 10%)가 0.5Δ 넘게 나빠지지 않는다.
+
+최종 수치 전에 AI 검토자 3명(기하·누설·통합 관점)과 반박 검증을 돌려 찾은 문제를 고쳤다: 윤부 복원이 눈구석에 잘린 홍채에서 중심이 밀리는 문제, 합성 target이 내안각 근처에서 사진과 어긋나는 문제, 생성 설정이 팬텀과 겹치는 문제, 팬텀 라벨 캐시가 설정을 구분하지 않는 문제(`config.json`), 수직 지표가 방향을 보지 않던 문제, 배포 CLI가 앙상블 옵션을 못 쓰던 문제, 한글 경로 저장 실패, `outputs/*/examples/`(합성 얼굴 사진) 미제외.
+
+**팬텀 (자동 라벨 경로, mixture, 바탕 환자를 학습에서 뺀 fold 모델)** — `eval_periseg.py phantom`
+
+| 설정 | 설계: 고정 수평 | 검증: 무작위 수평 | 바탕 특이도 | 시선 이동 '정상' | 수직(±20·30Δ) 정답/판정 |
+|---|---|---|---|---|---|
+| SAM | 73/156 | 72/156 | 11/13 | 24/52 | 3/4 |
+| §16.1 모델 (B0) | 74 | 77 | 12/13 | 24/52 | 10/10 |
+| B0 + 윤부 복원 | 72 | 76 | 11/13 | 22/52 | 10/10 |
+| B0 + TTA | 76 | 76 | 12/13 | 30/52 | 9/9 |
+| 합성 학습 시드 0 | 83 | 84 | 12/13 | 27/52 | 12/12 |
+| 합성 학습 시드 1 | 81 | 82 | 10/13 | 27/52 | 14/14 |
+| 합성 학습 시드 2 | 75 | 82 | 12/13 | 24/52 | 11/11 |
+| 합성 시드 0 + 윤부 복원 | 79 | 82 | 11/13 | 26/52 | 9/9 |
+| **합성 시드 3개 앙상블 (채택)** | **81** | **85** | 11/13 | 26/52 | 12/12 |
+| 합성 시드 3개 + TTA | 86 | 85 | 11/13 | 25/52 | 12/12 |
+
+**실제 16장 판정 (민감도 / 특이도, 02 측정값)과 라벨 오차 (검수 라벨 대비, 105개 눈)**
+
+| 설정 | 원본 | 700px | 수평 오차 상위 10% (원본 / 700px) | 내안각 1mm 넘게 틀린 눈 |
+|---|---|---|---|---|
+| B0 | 6/7, 9/9 (−5Δ) | 6/7, 9/9 (−2Δ) | 5.11 / 5.44Δ | 10 / 13 |
+| B0 + 윤부 복원 | 6/7, 9/9 (−4Δ) | 6/7, 9/9 (−6Δ) | 4.69 / 5.28Δ | – |
+| B0 + TTA | 6/7, 9/9 (+0Δ) | 6/7, **8/9** (−1Δ) | 4.51 / 4.69Δ | 8 / 14 |
+| 합성 시드 0 / 1 / 2 | 7/7·6/7·6/7, 9/9 | 6/7, 8/9·9/9·9/9 | 4.68·4.83·4.29 / 4.38·4.22·4.95Δ | 5·5·5 / 12·10·9 |
+| 합성 시드 0 + 윤부 복원 | 6/7, 9/9 (−4Δ) | 6/7, **8/9** (−4Δ) | – | – |
+| **합성 시드 3개 앙상블 (채택)** | 6/7, 9/9 (−6Δ) | 6/7, 9/9 (−8Δ) | **4.32 / 4.76Δ** | 6 / 11 |
+| 합성 시드 3개 + TTA | 6/7, 9/9 (−9Δ) | 6/7, **8/9** (−4Δ) | 4.37 / 4.29Δ | 7 / 9 |
+
+**결정**
+- **합성 편위 학습: 채택.** 시드 3개 모두 설계(75–83)·검증(82–84)에서 B0(74, 77)보다 높고, 실제 사진 라벨 오차도 줄었다(내안각 오차 10 → 5개). 원본 16장에 새 오류가 없다.
+- **가린 윤부 복원: 채택 안 함.** 두 모델 모두 설계 점수가 떨어졌다(74 → 72, 83 → 79). `--ps-limbus` 옵션으로만 남겼다. ryoo_2(`hybrid/결과2.md`)와 같은 결론이다.
+- **시드 앙상블: 채택.** 단일 시드 평균(설계 79.7, 검증 82.7)보다 높다(81, 85). 시드 하나만 고르면 설계 세트로 운 좋은 시드를 고르는 셈이라 피했다. 배포 속도 차이는 없다(사진당 1.2–1.6s, 대부분 얼굴 검출).
+- **TTA: 채택 안 함.** 설계는 올랐지만(+2, +5) 검증은 그대로이거나 떨어졌고(−1, 0), 700px 사진에서 두 번 모두 정상 1장을 더 틀렸다. `--ps-tta` 옵션으로만 남겼다.
+- **사전 기준과 어긋나는 점:** 채택 설정의 바탕 특이도는 B0보다 1장 낮다(12/13 → 11/13). 그 사진(01_01)은 +5Δ → +11Δ로 10Δ 경계를 넘었고, 이 사진의 정답은 반사법 추정값(σ_R 7Δ)이다. 기준을 그대로 적용하면 '특이도 유지'를 1/13 차이로 못 지켰다. 실제 16장 특이도는 원본·700px 모두 9/9다.
+- **02는 채택 설정에서도 놓친다(−6Δ).** 시드 0 단독만 잡았다(−11Δ). 기준선 근처라 시드에 따라 흔들린다.
+- **남은 한계:** 학습 라벨은 SAM 자동 라벨 + AI 검수다. 합성 학습 모델의 팬텀 향상은 생성기 핵심(반사 층·섞기)을 공유하므로 상한이다. 실제 사진에서 확인된 향상은 라벨 오차 감소와 700px 견고성 유지다.
+
+```bat
+python scripts\synth_bank.py --n 20 --workers 16                          :: → data\synth_bank\ (환자 사진 파생물, 저장소 제외)
+python scripts\train_periseg.py --fold 0 --seed 0 --synth-dir data\synth_bank --init models\periseg_init_combine.pth --peri <periorbital 폴더>
+                                                                          :: → models\periseg_synth_fold0_s0.pth  (fold 0–3·all × seed 0–2)
+python scripts\eval_periseg.py label --seg periseg --images orig --out runs\periseg\E3_orig   :: 기본 = 채택 설정
+python scripts\phantom_check.py --seg periseg                             :: 기본 설정 → outputs\phantom_check_periseg (다른 설정은 --out-name)
+python scripts\eval_periseg.py phantom outputs\phantom_check_periseg ...  :: 위 표의 지표
+python scripts\detect_strabismus.py 사진.jpg --periseg                    :: models\periseg_synth_foldall_s0·1·2.pth 앙상블
+python scripts\test_fit_limbus_roi.py                                     :: 윤부 복원 자체 점검
+```
