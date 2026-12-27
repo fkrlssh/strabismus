@@ -14,3 +14,7 @@ models/
 __pycache__/
 *.pyc
 .gradio/
+
+# hybrid 실험: 환자 사진에서 만든 합성 영상·라벨·측정값, 팀원 코드·가중치 사본은 올리지 않음
+hybrid/work/
+hybrid/vendor/
