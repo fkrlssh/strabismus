@@ -3,6 +3,9 @@
 눈 자르기는 우리 라벨의 눈구석으로 한다. 팀원 strabismus.measure_photo 를 그대로 쓴다
 (6가지 시점 중앙값, EED 검증군으로 정한 흔들림 기준 = metrics.json limits).
 → work/jm_iris.json  {key: {status, confidence, warnings, OD: [cx, cy, r], OS: [...], t_s}}
+
+    python -I tf_iris.py [tasks.json jm_iris.json]   # 일괄
+    python -I tf_iris.py --serve                     # 비교 데모용 상주 (한 줄 입력 → '@@' 한 줄 출력)
 """
 import json
 import sys
@@ -10,7 +13,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-V = HERE / "vendor" / "jongmin"
+V = HERE.parent / "teammates" / "jongmin"      # 종민 코드 사본 (git 제외, README 로 복원)
 sys.path.insert(0, str(V / "eye_training"))
 
 import numpy as np  # noqa: E402
@@ -61,31 +64,57 @@ def eight_points(c):
                      os_in, lerp(os_in, os_out, 1/3), lerp(os_in, os_out, 2/3), os_out], float)
 
 
-def main():
+def load_segment():
     limits = json.loads((V / "runs/pipeline_20261224_161209/metrics.json").read_text(encoding="utf-8"))["limits"]
     sb.LIMITS.update(limits)
     net = build()
     net.load_weights(str(V / "runs/pipeline_20261224_152519/stage2.h5"))
-    segment = predictor(net)
+    return predictor(net)
+
+
+def measure(segment, image, canthi):
+    """사진 1장 → {status, confidence, warnings, OD: [cx, cy, r], OS: [...], t_s}."""
+    t0 = time.perf_counter()
+    if canthi is None:
+        return dict(status="no_canthi")
+    rgb = sb.read_rgb(image)
+    if rgb is None:
+        return dict(status="unreadable")
+    m = sb.measure_photo(segment, rgb, eight_points(canthi))
+    row = dict(status=m["status"], confidence=m["confidence"], warnings=m.get("warnings", ""))
+    if m["status"] == "ok":
+        d = m["limbus_diameter_px"]
+        row["OD"] = [float(v) for v in (*m["center_left"], d[0] / 2)]
+        row["OS"] = [float(v) for v in (*m["center_right"], d[1] / 2)]
+        row["gap_spread_pp"] = float(m["gap_spread_pp"])
+    row["t_s"] = time.perf_counter() - t0
+    return row
+
+
+def serve():
+    """비교 데모(demo_compare.py)용: 모델을 한 번만 올리고 표준입력 한 줄(JSON {image, canthi})마다
+    '@@' + 결과 JSON 한 줄을 표준출력에 쓴다. 빈 줄이나 입력 끝이면 끝낸다."""
+    segment = load_segment()
+    print("@@" + json.dumps(dict(ready=True)), flush=True)
+    for line in sys.stdin:
+        if not line.strip():
+            break
+        try:
+            q = json.loads(line)
+            row = measure(segment, q["image"], q.get("canthi"))
+        except Exception as ex:  # noqa: BLE001
+            row = dict(status="error", error=f"{type(ex).__name__}: {ex}")
+        print("@@" + json.dumps(row, default=float), flush=True)
+
+
+def main():
+    segment = load_segment()
     src, dst = (sys.argv[1:3] + ["tasks.json", "jm_iris.json"][len(sys.argv[1:3]):])  # 2차: tasks2.json jm_iris2.json
     tasks = json.loads((WORK / src).read_text(encoding="utf-8"))
     out = {}
     for i, t in enumerate(tasks):
-        t0 = time.perf_counter()
-        if t["canthi"] is None:
-            out[t["key"]] = dict(status="no_canthi")
-            continue
-        rgb = sb.read_rgb(t["image"])
-        m = sb.measure_photo(segment, rgb, eight_points(t["canthi"]))
-        row = dict(status=m["status"], confidence=m["confidence"], warnings=m.get("warnings", ""))
-        if m["status"] == "ok":
-            d = m["limbus_diameter_px"]
-            row["OD"] = [*m["center_left"], d[0] / 2]
-            row["OS"] = [*m["center_right"], d[1] / 2]
-            row["gap_spread_pp"] = m["gap_spread_pp"]
-        row["t_s"] = time.perf_counter() - t0
-        out[t["key"]] = row
-        if i % 25 == 0:
+        row = out[t["key"]] = measure(segment, t["image"], t["canthi"])
+        if "t_s" in row and i % 25 == 0:
             print(i, t["key"], row["status"], row.get("confidence"), f"{row['t_s']:.2f}s", flush=True)
     (WORK / dst).write_text(json.dumps(out), encoding="utf-8")
     st = {}
@@ -95,4 +124,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    serve() if sys.argv[1:2] == ["--serve"] else main()

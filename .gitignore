@@ -15,6 +15,8 @@ __pycache__/
 *.pyc
 .gradio/
 
-# hybrid 실험: 환자 사진에서 만든 합성 영상·라벨·측정값, 팀원 코드·가중치 사본은 올리지 않음
+# hybrid 실험: 환자 사진에서 만든 합성 영상·라벨·측정값은 올리지 않음. 팀원 코드·가중치 사본(teammates/)도 올리지 않음(각자 브랜치에 있음)
 hybrid/work/
-hybrid/vendor/
+teammates/
+# 결과 PDF(사진별 진료 기록·판정이 들어감)는 올리지 않음
+*.pdf
